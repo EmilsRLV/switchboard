@@ -6,6 +6,7 @@
 // one pane leaves the other": the pane it opens over is remembered and comes back when Help
 // closes (Story 10.2). Commands call these; components never touch the ui store's pane directly.
 
+import { useExportRecordingStore } from "../state/exportRecording";
 import { useImportStore } from "../state/import";
 import { useLaunchStore } from "../state/launch";
 import { useRemoveWorktreeStore } from "../state/removeWorktree";
@@ -85,4 +86,5 @@ function leave(pane: Pane): void {
   if (pane === "removeWorktree") useRemoveWorktreeStore.getState().reset();
   if (pane === "review") useReviewStore.getState().closeTarget();
   if (pane === "help") useUiStore.getState().setHelpPage(null);
+  if (pane === "exportRecording") useExportRecordingStore.getState().reset();
 }

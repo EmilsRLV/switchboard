@@ -16,6 +16,7 @@ pub mod perf;
 pub mod persist;
 pub mod process;
 pub mod pty;
+pub mod recorder;
 pub mod review;
 pub mod settings;
 pub mod tray;
@@ -120,6 +121,10 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
             ipc::perf_typing,
             ipc::perf_get,
             ipc::memory_activity,
+            ipc::recorder_set_enabled,
+            ipc::recorder_log,
+            ipc::recorder_export,
+            ipc::recorder_open_folder,
         ])
 }
 
@@ -137,6 +142,10 @@ pub(crate) fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: 
         tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 windows::close_all(app);
+            }
+            // Story 12.4: `app_stop` once, and the recorder's queue written, before the exit.
+            if matches!(event, tauri::RunEvent::Exit) {
+                recorder::on_exit(app);
             }
             let state = app.state::<AppState>();
             state.terms.kill_all();
@@ -239,6 +248,9 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             // The tray icon (Story 9.2), also before the first snapshot: its banner rides in it.
             tray::setup(app.handle());
             settings::initialise(app.handle());
+            // Story 12.4: the recorder starts when `recorder.enabled` is on, then `app_start`.
+            recorder::sync(app.handle());
+            recorder::record(app.handle(), recorder::RecEvent::AppStart { version: env!("CARGO_PKG_VERSION").to_string() });
             // Read once, before the workspace loads and copies it; off by default.
             let stubs = stub_children_from_env(std::env::var(STUB_CHILDREN_ENV).ok().as_deref());
             let _ = app.state::<AppState>().stub_children.set(stubs);
@@ -2041,6 +2053,356 @@ mod tests {
         let leftover = state.launcher.write_settings("leftover").unwrap();
         super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
         assert!(!leftover.exists(), "app exit deletes the settings files");
+    }
+
+    /// Story 12.4: a `settings.json` in `dir` (first-launch defaults, no detection), so the
+    /// recorder's folder is `dir/recordings`.
+    fn with_settings_in(app: &tauri::App<tauri::test::MockRuntime>, dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("settings.json");
+        super::settings::initialise_at(app.handle(), Some(path.clone()), &super::settings::detect::Search::empty());
+        path
+    }
+
+    /// Every recorded line under `dir/recordings`, oldest file first.
+    fn recorded_lines(dir: &std::path::Path) -> Vec<serde_json::Value> {
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join("recordings")).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        files
+            .iter()
+            .flat_map(|p| std::fs::read_to_string(p).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<serde_json::Value>>())
+            .collect()
+    }
+
+    #[test]
+    fn the_recorder_commands_are_registered_patch_only_enabled_and_say_when_nothing_was_recorded() {
+        use serde_json::json;
+        let (app, webview, dir) = app_with_ide();
+        let path = with_settings_in(&app, dir.path());
+        let call = |cmd: &str, args: serde_json::Value| -> Result<serde_json::Value, serde_json::Value> {
+            invoke_with(&webview, cmd, InvokeBody::Json(args)).map(|body| body.deserialize().unwrap())
+        };
+        // Never on: no folder, and Export / Open say so.
+        let nothing = json!(super::recorder::NOTHING_RECORDED);
+        assert_eq!(call("recorder_export", json!({ "fromMs": 0, "toMs": 1 })), Err(nothing.clone()));
+        assert_eq!(call("recorder_export", json!({})), Err(nothing.clone()));
+        assert_eq!(call("recorder_open_folder", json!({})), Err(nothing.clone()));
+        assert_eq!(nothing, json!("Nothing recorded yet. Run Start recording first."));
+        assert!(!dir.path().join("recordings").exists(), "off: no folder");
+
+        let before: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let reply = call("recorder_set_enabled", json!({ "enabled": true })).expect("recorder_set_enabled");
+        assert_eq!(reply["settings"]["recorder"]["enabled"], true);
+        let state = app.state::<super::AppState>();
+        assert!(state.recorder.is_on());
+        let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<String>>();
+        assert_eq!(keys(&after), keys(&before), "every key kept, in order");
+        let mut expected = before.clone();
+        expected["recorder"]["enabled"] = json!(true);
+        assert_eq!(after, expected, "only recorder.enabled changed");
+
+        // Only the frontend's kinds are taken.
+        assert!(call("recorder_log", json!({ "event": { "kind": "recorder_on" } })).is_err());
+        call("recorder_log", json!({ "event": { "kind": "notice", "text": "hello" } })).expect("a notice");
+        call("recorder_log", json!({ "event": { "kind": "ipc_error", "command": "x", "message": "boom" } })).expect("an ipc error");
+        assert_eq!(call("recorder_export", json!({ "fromMs": 0, "toMs": 1 })), Ok(json!(null)), "the dialog is cancelled in tests");
+        assert_eq!(call("recorder_export", json!({})), Ok(json!(null)), "the check only");
+        assert!(call("recorder_export", json!({ "fromMs": 2, "toMs": 1 })).is_err());
+        assert_eq!(call("recorder_open_folder", json!({})), Ok(json!(null)));
+
+        call("recorder_set_enabled", json!({ "enabled": false })).expect("off");
+        assert!(!state.recorder.is_on());
+        state.recorder.stop(true);
+        let kinds: Vec<String> = recorded_lines(dir.path()).iter().map(|l| l["kind"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds, ["recorder_on", "notice", "ipc_error", "recorder_off"]);
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file["recorder"]["enabled"], false);
+    }
+
+    #[test]
+    fn a_clear_while_recording_names_the_cards_node_id_and_the_new_real_id() {
+        let (app, _webview, dir) = app_with_ide();
+        with_settings_in(&app, dir.path());
+        let state = app.state::<super::AppState>();
+        state.write_workspace().workspace.sessions.push(super::graph::SessionRef {
+            session_id: "node-1".into(),
+            project_id: "ide".into(),
+            ..Default::default()
+        });
+        state.write().settings.recorder.enabled = true;
+        super::recorder::sync(app.handle());
+        assert!(super::graph::record_clear(app.handle(), "node-1", "real-2"));
+        assert!(!super::graph::record_clear(app.handle(), "node-1", "real-2"), "a repeat records nothing");
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+        let lines = recorded_lines(dir.path());
+        let clears: Vec<&serde_json::Value> = lines.iter().filter(|l| l["kind"] == "session_clear").collect();
+        assert_eq!(clears.len(), 1, "{lines:?}");
+        assert_eq!(clears[0]["id"], "node-1");
+        assert_eq!(clears[0]["new_id"], "real-2");
+        assert_eq!(clears[0]["project_id"], "ide");
+        assert_eq!(lines.last().unwrap()["kind"], "app_stop");
+    }
+
+    #[test]
+    fn a_launch_with_a_prompt_is_recorded_without_it() {
+        use serde_json::json;
+        const SECRET: &str = "SECRET-PROMPT-4b1d";
+        let (app, webview, dir, _folder, _sessions) = launch_fixture();
+        with_settings_in(&app, dir.path());
+        let call = |cmd: &str, args: serde_json::Value| -> Result<serde_json::Value, serde_json::Value> {
+            invoke_with(&webview, cmd, InvokeBody::Json(args)).map(|body| body.deserialize().unwrap())
+        };
+        call("recorder_set_enabled", json!({ "enabled": true })).expect("on");
+        let prefill = call("launch_defaults", json!({ "projectId": "ide" })).expect("launch_defaults");
+        let request = json!({
+            "projectId": "ide", "sessionId": prefill["sessionId"], "name": prefill["name"], "model": "opus",
+            "permissionMode": "plan", "prompt": SECRET, "background": false
+        });
+        let reply = call("session_launch", json!({ "request": request, "cols": 200, "rows": 30 })).expect("session_launch");
+        let id = reply["session_id"].as_str().unwrap().to_string();
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+        let text: String = std::fs::read_dir(dir.path().join("recordings"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert!(!text.contains(SECRET), "{text}");
+        let lines = recorded_lines(dir.path());
+        let launch = lines.iter().find(|l| l["kind"] == "session_launch").expect("a session_launch line");
+        assert_eq!(launch["id"], id.as_str());
+        assert_eq!(launch["project_id"], "ide");
+        assert_eq!(launch["agent"], "claude");
+        assert_eq!(launch["model"], "opus");
+        assert_eq!(launch["permission_mode"], "plan");
+        assert_eq!(launch["name"], prefill["name"]);
+    }
+
+    /// Story 12.4: the lines of `kind` recorded under `dir`.
+    fn lines_of(dir: &std::path::Path, kind: &str) -> Vec<serde_json::Value> {
+        recorded_lines(dir).into_iter().filter(|l| l["kind"] == kind).collect()
+    }
+
+    /// Story 12.4: recording on through the IPC, with `settings.json` in `dir`.
+    fn recording_on(app: &tauri::App<tauri::test::MockRuntime>, webview: &tauri::WebviewWindow<tauri::test::MockRuntime>, dir: &std::path::Path) {
+        with_settings_in(app, dir);
+        invoke_with(webview, "recorder_set_enabled", InvokeBody::Json(serde_json::json!({ "enabled": true }))).expect("on");
+        assert!(app.state::<super::AppState>().recorder.is_on());
+    }
+
+    #[test]
+    fn resume_fork_stop_and_exit_are_recorded() {
+        use super::claude::live::SessionState;
+        use serde_json::json;
+        let (app, webview, dir, _folder, _sessions) = launch_fixture();
+        recording_on(&app, &webview, dir.path());
+        let state = app.state::<super::AppState>();
+        *state.launcher.program.lock().unwrap() = Some(echo_program());
+        let call = |cmd: &str, args: serde_json::Value| -> Result<serde_json::Value, serde_json::Value> {
+            invoke_with(&webview, cmd, InvokeBody::Json(args)).map(|body| body.deserialize().unwrap())
+        };
+        let orig = "59cd1e3f-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+        let recorded = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(recorded.path()).unwrap().display().to_string();
+        discover(&app, orig, "ide-59cd", &cwd);
+
+        call("session_resume", json!({ "projectId": "ide", "sessionId": orig, "cols": 1000, "rows": 40 })).expect("session_resume");
+        let term_id = format!("session:{orig}");
+        state.write_sessions_live().sessions.get_mut(orig).unwrap().state = SessionState::Idle;
+        call("session_stop", json!({ "sessionId": orig })).expect("session_stop");
+        wait_until(&app, &term_id, "the stop's exit", || state.read_sessions_live().sessions[orig].state == SessionState::Exited);
+
+        let reply = call("session_fork", json!({ "projectId": "ide", "sessionId": orig })).expect("session_fork");
+        let fork = reply["session_id"].as_str().unwrap().to_string();
+        let fork_term = format!("session:{fork}");
+        state.terms.write(&fork_term, b"go\r").unwrap();
+        wait_until(&app, &fork_term, "the fork's exit", || state.read_sessions_live().sessions[&fork].state == SessionState::Exited);
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+
+        let resumes = lines_of(dir.path(), "session_resume");
+        assert_eq!(resumes.len(), 1, "{resumes:?}");
+        assert_eq!((resumes[0]["id"].as_str(), resumes[0]["from"].as_str()), (Some(orig), Some(orig)), "from: the transcript resumed");
+        let forks = lines_of(dir.path(), "session_fork");
+        assert_eq!(forks.len(), 1);
+        assert_eq!((forks[0]["id"].as_str(), forks[0]["from"].as_str()), (Some(fork.as_str()), Some(orig)), "from: the original card");
+        let stops = lines_of(dir.path(), "session_stop");
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0]["id"], orig);
+        let exits = lines_of(dir.path(), "session_exit");
+        let exit = exits.iter().filter(|l| l["id"] == orig).collect::<Vec<_>>();
+        assert_eq!(exit.len(), 1, "{exits:?}");
+        assert!(exit[0]["code"].is_i64(), "{exit:?}");
+        assert_eq!(exit[0]["project_id"], "ide");
+        assert_eq!(exits.iter().filter(|l| l["id"] == fork.as_str()).count(), 1);
+    }
+
+    #[test]
+    fn agent_start_stop_exit_and_restart_are_recorded() {
+        use serde_json::json;
+        let (app, webview, dir) = app_with_ide();
+        let state = app.state::<super::AppState>();
+        state.write_workspace().stub_children = 0;
+        let folder = tempfile::tempdir().unwrap();
+        state.write_workspace().workspace.projects[0].path = dunce::canonicalize(folder.path()).unwrap().display().to_string();
+        *state.notifier.lock().unwrap() = Some(std::sync::Arc::new(super::notify::fixtures::Recorder::default()));
+        recording_on(&app, &webview, dir.path());
+        let call = |cmd: &str, args: serde_json::Value| -> Result<serde_json::Value, serde_json::Value> {
+            invoke_with(&webview, cmd, InvokeBody::Json(args)).map(|body| body.deserialize().unwrap())
+        };
+        // Waits for a line, then exits 3.
+        #[cfg(windows)]
+        let (program, args) = (
+            std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string()),
+            ["/d", "/c", "set", "/p", "x=", "&", "exit", "3"].map(String::from).to_vec(),
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("/bin/sh".to_string(), ["-c", "read x; exit 3"].map(String::from).to_vec());
+        state.write().settings.agents = vec![super::settings::AgentSetting {
+            name: "kimi".into(),
+            command: program,
+            args,
+            env: [("KIMI_KEY".to_string(), "sk-SECRET-12-4".to_string())].into(),
+        }];
+        let prefill = call("launch_defaults", json!({ "projectId": "ide" })).expect("launch_defaults");
+        let id = prefill["sessionId"].as_str().unwrap().to_string();
+        let request = json!({ "projectId": "ide", "sessionId": id, "name": format!("kimi-{}", &id[..4]), "agent": "kimi" });
+        call("session_launch", json!({ "request": request, "cols": 100, "rows": 30 })).expect("start kimi");
+        let term_id = format!("agent:{id}");
+        let exited = |state: &super::AppState| state.agents.get(&id).and_then(|r| r.exited);
+        let started = std::time::Instant::now();
+        wait_until(&app, &term_id, "start-up", || started.elapsed() > std::time::Duration::from_millis(300));
+        state.terms.write(&term_id, b"go\r").unwrap();
+        wait_until(&app, &term_id, "the exit", || exited(&state).is_some());
+        assert_eq!(exited(&state), Some(3));
+
+        call("agent_restart", json!({ "id": id })).expect("agent_restart");
+        call("agent_stop", json!({ "id": id })).expect("agent_stop");
+        wait_until(&app, &term_id, "the stop", || exited(&state).is_some());
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+
+        let text: String = std::fs::read_dir(dir.path().join("recordings")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert!(!text.contains("sk-SECRET-12-4"), "no env value: {text}");
+        let starts = lines_of(dir.path(), "agent_start");
+        assert_eq!(starts.len(), 2, "the start and the restart: {starts:?}");
+        assert_eq!((starts[0]["id"].as_str(), starts[0]["agent"].as_str(), starts[0]["project_id"].as_str()), (Some(id.as_str()), Some("kimi"), Some("ide")));
+        assert_eq!(lines_of(dir.path(), "agent_stop").len(), 1);
+        let exits = lines_of(dir.path(), "agent_exit");
+        assert_eq!(exits.len(), 2, "{exits:?}");
+        assert_eq!(exits[0]["code"], 3, "the real code");
+    }
+
+    #[test]
+    fn live_state_changes_are_recorded_with_their_cause() {
+        let (app, webview, dir) = app_with_ide();
+        recording_on(&app, &webview, dir.path());
+        let rows = super::claude::live::parse_rows(r#"[{"pid":7,"cwd":"/nowhere","kind":"interactive","sessionId":"s1","name":"n","status":"busy"}]"#);
+        super::claude::live::apply_and_emit(app.handle(), rows);
+        super::claude::live::hook_and_emit(app.handle(), "s1", super::claude::hooks::HookSignal::Finished { last_line: Some("SENTINEL-LAST-LINE".into()) });
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+        let lines = lines_of(dir.path(), "live_state");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], serde_json::json!({ "t": lines[0]["t"], "kind": "live_state", "id": "s1", "from": null, "to": "busy", "cause": "poll" }));
+        assert_eq!(lines[1], serde_json::json!({ "t": lines[1]["t"], "kind": "live_state", "id": "s1", "from": "busy", "to": "finished", "cause": "hook" }));
+        assert!(!recorded_lines(dir.path()).iter().any(|l| l.to_string().contains("SENTINEL-LAST-LINE")));
+    }
+
+    #[test]
+    fn refused_hook_and_mcp_requests_are_recorded_without_the_token() {
+        use super::claude::hooks::{self, tests::http};
+        let (app, webview, dir) = app_with_ide();
+        recording_on(&app, &webview, dir.path());
+        let state = app.state::<super::AppState>();
+        let server = hooks::start_on(app.handle(), hooks::bind()).expect("the endpoint starts");
+        let port = state.hooks.port().expect("up");
+        const TOKEN: &str = "tok-SENTINEL-12-4";
+        assert_eq!(http(port, "POST", "/hooks/UserPromptSubmit", Some(TOKEN), b"{}").0, 401);
+        assert_eq!(http(port, "POST", "/mcp", Some(TOKEN), b"{}").0, 401);
+        let diagnostics = state.hooks.diagnostics(0);
+        assert_eq!((diagnostics.refused, diagnostics.mcp_refused), (1, 1));
+        server.abort();
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+        let hook = lines_of(dir.path(), "hook_refused");
+        assert_eq!(hook.len(), 1, "{hook:?}");
+        assert_eq!(hook[0]["reason"], hooks::UNKNOWN_TOKEN);
+        let mcp = lines_of(dir.path(), "mcp_refused");
+        assert_eq!(mcp.len(), 1);
+        assert_eq!(mcp[0]["reason"], hooks::UNKNOWN_TOKEN);
+        assert!(!recorded_lines(dir.path()).iter().any(|l| l.to_string().contains(TOKEN)));
+    }
+
+    #[test]
+    fn edge_and_group_changes_are_recorded() {
+        use serde_json::json;
+        let (app, webview, dir) = app_with_ide();
+        recording_on(&app, &webview, dir.path());
+        let call = |cmd: &str, args: serde_json::Value| -> Result<serde_json::Value, serde_json::Value> {
+            invoke_with(&webview, cmd, InvokeBody::Json(args)).map(|body| body.deserialize().unwrap())
+        };
+        let edge = call("edge_add", json!({ "from": { "type": "session", "id": "stub-1-ide" }, "to": { "type": "session", "id": "stub-2-ide" } })).unwrap();
+        let id = edge["id"].as_str().unwrap().to_string();
+        call("edge_set_label", json!({ "id": id, "label": "SENTINEL-LABEL" })).unwrap();
+        call("edge_set_label", json!({ "id": id, "label": null })).unwrap();
+        call("edge_remove", json!({ "id": id })).unwrap();
+        let snapshot = call("group_create", json!({ "label": "web", "projectId": "ide" })).unwrap();
+        let group = snapshot["workspace"]["projects"][0]["groupId"].as_str().unwrap().to_string();
+        call("group_rename", json!({ "groupId": group, "label": "site" })).unwrap();
+        call("group_delete", json!({ "groupId": group })).unwrap();
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+
+        let edges: Vec<(String, Option<String>, Option<String>)> = recorded_lines(dir.path())
+            .iter()
+            .filter(|l| l["kind"].as_str().unwrap().starts_with("edge_"))
+            .map(|l| (l["kind"].as_str().unwrap().to_string(), l["id"].as_str().map(str::to_string), l["result"].as_str().map(str::to_string)))
+            .collect();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            edges,
+            [
+                ("edge_add".to_string(), some(&id), some("added")),
+                ("edge_label".to_string(), some(&id), some("set")),
+                ("edge_label".to_string(), some(&id), some("cleared")),
+                ("edge_remove".to_string(), some(&id), some("removed")),
+            ]
+        );
+        // The edge's kind rides in `edge_kind` (the line's `kind` is the event's).
+        let lines = recorded_lines(dir.path());
+        let added = lines.iter().find(|l| l["kind"] == "edge_add").unwrap();
+        assert_eq!(added["edge_kind"], "cooperate");
+        assert!(!lines.iter().any(|l| l.to_string().contains("SENTINEL-LABEL")), "never the label text");
+        let groups: Vec<(String, Option<String>, Option<String>)> = lines_of(dir.path(), "group_change")
+            .iter()
+            .map(|l| (l["op"].as_str().unwrap().to_string(), l["group_id"].as_str().map(str::to_string), l["project_id"].as_str().map(str::to_string)))
+            .collect();
+        assert_eq!(
+            groups,
+            [("create".to_string(), some(&group), some("ide")), ("rename".to_string(), some(&group), None), ("delete".to_string(), some(&group), None)]
+        );
+    }
+
+    #[test]
+    fn a_writer_failure_keeps_recording_off_through_a_reload_until_start_again() {
+        let (app, webview, dir) = app_with_ide();
+        with_settings_in(&app, dir.path());
+        let state = app.state::<super::AppState>();
+        // Today's file cannot be opened: a folder stands in its place.
+        let blocker = dir.path().join("recordings").join(format!("{}.jsonl", super::recorder::date_of(super::claude::live::now_ms())));
+        std::fs::create_dir_all(&blocker).unwrap();
+        invoke_with(&webview, "recorder_set_enabled", InvokeBody::Json(serde_json::json!({ "enabled": true }))).expect("on");
+        let started = std::time::Instant::now();
+        while state.recorder.failed().is_none() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the failure");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!state.recorder.is_on());
+        assert!(!state.read().settings.recorder.enabled, "shown as off");
+        super::settings::reload(app.handle());
+        assert!(!state.recorder.is_on(), "a reload of the file (still enabled) does not restart it");
+        assert!(!state.read().settings.recorder.enabled);
+
+        std::fs::remove_dir(&blocker).unwrap();
+        invoke_with(&webview, "recorder_set_enabled", InvokeBody::Json(serde_json::json!({ "enabled": true }))).expect("on again");
+        assert!(state.recorder.is_on());
+        assert_eq!(state.recorder.failed(), None);
+        super::on_run_event(app.handle(), &tauri::RunEvent::Exit);
+        assert_eq!(lines_of(dir.path(), "recorder_on").len(), 1);
     }
 
     #[test]

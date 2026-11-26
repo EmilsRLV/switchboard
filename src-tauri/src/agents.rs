@@ -347,6 +347,10 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>, id: &str, code: i32) {
     let Some(run) = state.agents.exited(id, code, focused) else {
         return;
     };
+    // Story 12.4: its ids, names and code; never its args or env.
+    let mut exited = run.clone();
+    exited.exited = Some(code);
+    crate::recorder::record(app, crate::recorder::RecEvent::agent(crate::recorder::AgentOp::Exit, &exited));
     sync(app);
     let (label, cwd) = {
         let ws = state.read_workspace();
@@ -414,6 +418,9 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, project_id: &str, agent: &str, name
         }
     };
     sync(app);
+    if let Some(run) = state.agents.get(&id) {
+        crate::recorder::record(app, crate::recorder::RecEvent::agent(crate::recorder::AgentOp::Start, &run));
+    }
     if let Err(err) = graph::set_launch_agent(app, project_id, Some(setting.name.clone())) {
         eprintln!("agents: could not remember the choice: {err}");
     }
@@ -428,10 +435,12 @@ pub fn stop<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<TermInfo, String
     if run.exited.is_some() {
         return Err(NOT_RUNNING.to_string());
     }
-    state
+    let info = state
         .terms
         .stop(&pty::agent_id(id), launch::stop_writes(launch::StopPlan::Interrupt), launch::STOP_KILL_AFTER)
-        .map_err(|_| NOT_RUNNING.to_string())
+        .map_err(|_| NOT_RUNNING.to_string())?;
+    crate::recorder::record(app, crate::recorder::RecEvent::agent(crate::recorder::AgentOp::Stop, &run));
+    Ok(info)
 }
 
 /// Restart an exited agent: the same agent, args and env, in the same tab (the terminal
@@ -457,6 +466,10 @@ pub fn restart<R: Runtime>(app: &AppHandle<R>, id: &str, size: (u16, u16)) -> Re
         }
     };
     sync(app);
+    // Story 12.4: the new run starts (its later exit has a start).
+    if let Some(run) = state.agents.get(id) {
+        crate::recorder::record(app, crate::recorder::RecEvent::agent(crate::recorder::AgentOp::Start, &run));
+    }
     // A pop-out showing the earlier run returns to the pane; every window learns it runs again.
     crate::windows::return_to_pane(app, &term.id);
     let _ = app.emit(pty::INFO_EVENT, &term);

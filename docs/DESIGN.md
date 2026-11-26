@@ -443,6 +443,17 @@ chrome follows every rule here.
   is never one of them. They never depend on the open pane: a click selects the card, closes the open pane when
   that pane is what disables the command (Review with the terminal pane open), then runs it. It appears and goes
   without animation. No accent; it is never the place a state is shown.
+- **The `rec` mark** (Story 12.4) shows while the activity recorder is on: the word `rec` at the canvas
+  element's top-right (0.5rem from the top, 0.75rem from the right, above the Getting started card), in mono
+  `--text-xs` `--fg-muted` with `0.08em` letter spacing, on no surface and with no border. Its tooltip and
+  accessible name are `Recording · <recordings folder>`. It lets the pointer through to the canvas except for
+  its own tooltip, is never focused, takes no click, and appears and goes without animation. No accent: it is
+  a reminder, not a state that needs the operator.
+- **The Export recording sheet** (Story 12.4) is a pane like import, at its width: a muted line on what the
+  `.zip` holds, a **Window** group (its legend a `.pane-heading`) of four radios in `--text-md` (Last 15
+  minutes, Last hour, Today, From–to), for From–to two `datetime-local` fields side by side (wrapping when
+  narrow) with muted labels, `--bg` fields with a 1-px `--border` and `--radius-sm`, and one **Save…** button
+  (`Exporting…` while it runs). Errors are the notice, never the accent.
 - **The ghost card** (Story 11.3) is the empty canvas's state: a box of the project card's size (240 × 80) and
   `--radius-md` at the canvas element's centre with a dashed 1-px `--fg-faint` border and no surface, `Drop a
   folder here` in `--text-md` `--fg-muted`, and under the box (too wide for it), in mono `--text-md`
@@ -721,7 +732,7 @@ Only nine motions exist (six until Epic 11); every one is instant (or static) un
 | Help figures (inside the Help pane and the tour card only: opacity, transform and `stroke-dashoffset`, looping with a pause at the end of each loop; the end frame still under reduced motion; Story 11.4) | 4–8 s per loop |
 | Tour cut-out move (the spotlight slides to the next stop's target; Story 11.6) | 150 ms |
 
-Panes (the terminal pane, the launch, worktree and remove-worktree sheets, the edge inspector, the Review pane and the Help pane too), terminal tabs and pop-out windows, banners, the notice, the menu and the canvas menu, the node toolbar, the ghost card, the Elsewhere tray, the what's-new chip, the agent approval toasts, the review toasts and the tour card appear without animation. Edges appear and go without animation.
+Panes (the terminal pane, the launch, worktree and remove-worktree sheets, the edge inspector, the Review pane and the Help pane too), terminal tabs and pop-out windows, banners, the notice, the menu and the canvas menu, the node toolbar, the ghost card, the `rec` mark, the Elsewhere tray, the what's-new chip, the agent approval toasts, the review toasts and the tour card appear without animation. Edges appear and go without animation.
 
 ## Icons
 

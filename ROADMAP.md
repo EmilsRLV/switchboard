@@ -13,6 +13,8 @@ or a date.
   opens at the default size.
 - **Folders as edge targets:** a context edge to any folder, not only to a project node or a branch node.
 - **Attach in terminal:** show a session that was started elsewhere in the terminal pane.
+- **Screenshots in recordings:** the activity recorder also keeping pictures of Switchboard's own window, on an
+  error or every so often, with every terminal masked. Today `recorder.screenshots` is read but does nothing.
 
 ## Later
 
@@ -46,6 +48,8 @@ or a date.
 - **Linux checks still owed:** the recent versions have not been tried by hand on Linux, including the tray,
   minimizing on close and the start-up time.
 - **Unsigned installers:** Windows warns before installing.
+- **Recording days are UTC days:** each file in `recordings/` covers one day in UTC, so near midnight a local
+  day spans two files. **Export recording…** still picks the lines by their own time.
 
 ## Not planned
 

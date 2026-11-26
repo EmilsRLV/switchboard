@@ -1061,19 +1061,25 @@ pub fn apply_and_emit<R: Runtime>(app: &AppHandle<R>, polled: Result<Vec<LiveRow
         let st = state.read_workspace();
         (st.workspace.clone(), st.worktrees.clone())
     };
-    let (after, mut transitions, clears) = {
+    let recording = state.recorder.is_on();
+    let (after, mut transitions, clears, changes) = {
         let mut map = state.write_sessions_live();
         let before = map.snapshot();
         let transitions = map.apply_in(polled, &workspace, &known, now_ms());
         let after = map.snapshot();
+        // Story 12.4: each id whose state the poll changed.
+        let changes = if recording { crate::recorder::live_changes(&before.sessions, &after.sessions, crate::recorder::Cause::Poll) } else { Vec::new() };
         // Announced under the map lock: a launched session's first-output or exit change made
         // on a PTY thread can never be overtaken by an older snapshot.
         if after != before {
             emit_live(app, &after);
         }
         graph::set_live_children(app, map.live_children());
-        (after, transitions, std::mem::take(&mut map.clears))
+        (after, transitions, std::mem::take(&mut map.clears), changes)
     };
+    for change in &changes {
+        state.recorder.record(change);
+    }
     // Story 12.1: the clears the poll found go into their cards' chains, outside the map lock
     // (one write each; a clear already recorded changes nothing).
     for (node, new_id) in clears {
@@ -1089,7 +1095,8 @@ pub fn apply_and_emit<R: Runtime>(app: &AppHandle<R>, polled: Result<Vec<LiveRow
 /// as the poll's transitions. Returns the snapshot after.
 pub fn hook_and_emit<R: Runtime>(app: &AppHandle<R>, id: &str, signal: super::hooks::HookSignal) -> LiveSnapshot {
     let state = app.state::<AppState>();
-    let (after, mut transitions) = {
+    let recording = state.recorder.is_on();
+    let (after, mut transitions, changes) = {
         let mut map = state.write_sessions_live();
         let before = map.snapshot();
         let transitions = map.apply_hook(id, &signal, now_ms());
@@ -1097,8 +1104,13 @@ pub fn hook_and_emit<R: Runtime>(app: &AppHandle<R>, id: &str, signal: super::ho
         if after != before {
             emit_live(app, &after);
         }
-        (after, transitions)
+        // Story 12.4: each id whose state the hook changed.
+        let changes = if recording { crate::recorder::live_changes(&before.sessions, &after.sessions, crate::recorder::Cause::Hook) } else { Vec::new() };
+        (after, transitions, changes)
     };
+    for change in &changes {
+        state.recorder.record(change);
+    }
     notify_transitions(app, &mut transitions);
     after
 }

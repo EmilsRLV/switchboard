@@ -216,3 +216,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-12-3-project-groups.md`
   summary: Test that the palette's rendered input shows a prompt's `initial` text (Rename group…) and selects it, in a DOM test environment.
   evidence: Review finding 17. The vitest setup has no DOM, so `Palette.test.tsx` checks the store's query and `paletteKeyDown` instead of the rendered `value`; needs jsdom or a props-only view component.
+
+- source_spec: none
+  summary: Recorder screenshots (Story 12.4 split) — `screenshots: off|on-error|interval` captures of the main webview with every `.terminal` masked, written to `recordings/<date>/<time>.png` and referenced from a `screenshot` line, plus including them in the export.
+  evidence: Split from Story 12.4 at the scope check; it needs its own capture-method decision (Tauri/WebView2 API vs DOM render, possible new dependency) and ships independently of the event log and export.

@@ -55,7 +55,7 @@ describe("built-in commands", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("register the one hundred and twenty-two commands with the spec's keybindings", () => {
+  it("register the one hundred and twenty-seven commands with the spec's keybindings", () => {
     expect(listCommands().map((c) => c.id).sort()).toEqual([
       "agent.remove",
       "agent.restart",
@@ -125,6 +125,11 @@ describe("built-in commands", () => {
       "project.terminal",
       "project.toggleBranches",
       "project.toggleShowAll",
+      "recorder.export",
+      "recorder.openFolder",
+      "recorder.save",
+      "recorder.start",
+      "recorder.stop",
       "review.backToCommits",
       "review.changes",
       "review.clear",
@@ -322,6 +327,11 @@ describe("built-in commands", () => {
       "project.terminal",
       "project.toggleBranches",
       "project.toggleShowAll",
+      "recorder.export",
+      "recorder.openFolder",
+      "recorder.save",
+      "recorder.start",
+      "recorder.stop",
       "review.backToCommits",
       "review.changes",
       "review.clear",
@@ -416,7 +426,7 @@ describe("built-in commands", () => {
 
   it("registering twice replaces rather than duplicates", () => {
     registerBuiltins();
-    expect(listCommands()).toHaveLength(123);
+    expect(listCommands()).toHaveLength(128);
   });
 
   const PROJECT_ACTIONS = [
@@ -451,6 +461,7 @@ describe("built-in commands", () => {
       "Add to group…",
       "Agent actions: allow all",
       "Expand project",
+      "Export recording…",
       "Help",
       "Help: changelog",
       "Help: getting started",
@@ -461,6 +472,7 @@ describe("built-in commands", () => {
       "New session…",
       "Open in external editor",
       "Open in file manager",
+      "Open recordings folder",
       "Open settings",
       "Plain terminal…",
       "Quit",
@@ -1020,11 +1032,12 @@ describe("built-in commands", () => {
   it("the palette lists only enabled, visible commands, sorted by title", () => {
     usePaletteStore.getState().open();
     const titles = listCommands({ enabledOnly: true, visibleOnly: true }).map((c) => c.title);
-    expect(titles).toEqual(["Help", "Help: changelog", "Help: getting started", "Help: open page…", "Help: roadmap", "Help: what you see", "Open settings", "Quit", "Re-detect binaries", "Take the tour", "Toggle command palette", "What's new"]);
+    expect(titles).toEqual(["Export recording…", "Help", "Help: changelog", "Help: getting started", "Help: open page…", "Help: roadmap", "Help: what you see", "Open recordings folder", "Open settings", "Quit", "Re-detect binaries", "Take the tour", "Toggle command palette", "What's new"]);
 
     useCanvasStore.getState().setInstance(fakeCanvas());
     expect(listCommands({ enabledOnly: true, visibleOnly: true }).map((c) => c.title)).toEqual([
       "Add project folder…",
+      "Export recording…",
       "Fit view",
       "Help",
       "Help: changelog",
@@ -1033,6 +1046,7 @@ describe("built-in commands", () => {
       "Help: roadmap",
       "Help: what you see",
       "Import from Claude…",
+      "Open recordings folder",
       "Open settings",
       "Quit",
       "Re-detect binaries",

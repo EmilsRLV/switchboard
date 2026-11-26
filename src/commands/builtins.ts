@@ -39,6 +39,7 @@ import {
 } from "./navigation";
 import { agentCommands } from "./agents";
 import { groupCommands, watchGroupCommands } from "./groups";
+import { recorderCommands } from "./recorder";
 import { canGoToAttention, goToNextAttention } from "./attention";
 import {
   answerOldest,
@@ -447,6 +448,8 @@ export function builtinCommands(): Command[] {
       when: hasSettingsPath,
       run: revealSettingsFile,
     },
+    // Story 12.4: Start / Stop recording, Export recording… (and its sheet's Save), Open recordings folder.
+    ...recorderCommands(),
     {
       id: "binaries.redetect",
       title: "Re-detect binaries",

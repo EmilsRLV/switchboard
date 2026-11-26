@@ -156,7 +156,8 @@ mod tests {
         assert!(text.ends_with("}\n"));
         assert_eq!(parse(&text).unwrap(), Workspace::default());
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let top: Vec<&String> = json.as_object().unwrap().keys().collect();
+        let mut top: Vec<&String> = json.as_object().unwrap().keys().collect();
+        top.sort();
         assert_eq!(
             top,
             ["branches", "defaults", "edges", "projects", "sessions", "version", "viewport"]

@@ -24,6 +24,16 @@ What changed in Switchboard, newest first. Each release lists what you can see a
   did not see takes the attention colour and makes the project glow. The card has **Show terminal**,
   **Stop**, **Restart** and **Remove**. Agent cards are not kept after Switchboard restarts.
 
+### Settings
+
+- An activity recorder, off until you run **Start recording**. It keeps one line per event (launches,
+  clears, stops, state changes, refusals, edge and group changes, banners, notices, errors) in `recordings/`
+  in the config folder, never prompts, terminal output, file contents, env values or tokens, and a small
+  `rec` mark shows at the canvas's top-right while it is on. **Export recording…** saves the last 15
+  minutes, the last hour, today or a from–to window as one `.zip` to send, with home paths shortened to `~/` and agent
+  env values hidden; **Open recordings folder** shows the files. `recorder.keep_days` and `recorder.max_mb`
+  trim old days. **Start recording** / **Stop recording** change only `recorder.enabled` in `settings.json`.
+
 ## 0.2.0 — 2026-11-04
 
 Learn by looking: keys beside every action, a toolbar on each node, hints on the canvas, moving figures and a

@@ -43,6 +43,7 @@ import { useLiveStore } from "./state/live";
 import { useSettingsStore } from "./state/settings";
 import { useStatusStore } from "./state/status";
 import { useUiStore } from "./state/ui";
+import { watchFrontendErrors } from "./state/recorder";
 import { useWorkspaceStore } from "./state/workspace";
 import { Canvas } from "./canvas/Canvas";
 import { startActivityReporter } from "./perf";
@@ -56,6 +57,7 @@ import { runCommand } from "./commands/registry";
 import { ElsewhereTray } from "./components/ElsewhereTray";
 import { WhatsNewChip } from "./components/WhatsNewChip";
 import { ImportPane } from "./components/ImportPane";
+import { ExportRecordingPane } from "./components/ExportRecordingPane";
 import { LaunchPane } from "./components/LaunchPane";
 import { WorktreePane } from "./components/WorktreePane";
 import { RemoveWorktreePane } from "./components/RemoveWorktreePane";
@@ -283,6 +285,9 @@ export default function App() {
   // Story 9.6: input here keeps WebView2's memory target at Normal (Low only while idle).
   useEffect(() => startActivityReporter(), []);
 
+  // Story 12.4: uncaught errors and unhandled rejections are recorded while recording is on.
+  useEffect(() => watchFrontendErrors(window), []);
+
   useKeybindings();
 
   return (
@@ -303,6 +308,7 @@ export default function App() {
         {pane === "worktree" && <WorktreePane />}
         {pane === "removeWorktree" && <RemoveWorktreePane />}
         {pane === "edge" && <EdgePane />}
+        {pane === "exportRecording" && <ExportRecordingPane />}
         {pane === "review" && (
           <ErrorBoundary label="review pane" fallback={(message) => <ReviewPaneFailed message={message} />}>
             <Suspense fallback={null}>

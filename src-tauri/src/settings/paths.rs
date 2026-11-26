@@ -61,6 +61,19 @@ pub fn state_path_in(config_dir: &Path) -> PathBuf {
     config_dir.join(STATE_FILE_NAME)
 }
 
+/// The recordings folder's name inside [`config_dir`], beside `state.json` (Story 12.4).
+pub const RECORDINGS_DIR_NAME: &str = "recordings";
+
+/// Absolute path of the recordings folder (Story 12.4).
+pub fn recordings_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| recordings_dir_in(&dir))
+}
+
+/// `recordings/` inside a given config dir.
+pub fn recordings_dir_in(config_dir: &Path) -> PathBuf {
+    config_dir.join(RECORDINGS_DIR_NAME)
+}
+
 /// Directories searched for `claude` after PATH: `~/.local/bin` (where the native installer
 /// puts it on every platform).
 pub fn extra_bin_dirs() -> Vec<PathBuf> {
@@ -112,6 +125,14 @@ mod tests {
         let (settings, state) = (settings_path().unwrap(), state_path().unwrap());
         assert_eq!(settings.parent(), state.parent());
         assert_eq!(state.file_name().unwrap(), "state.json");
+    }
+
+    #[test]
+    fn recordings_dir_sits_beside_state_json() {
+        let dir = Path::new("/base").join("switchboard");
+        assert_eq!(recordings_dir_in(&dir), dir.join("recordings"));
+        assert_eq!(recordings_dir_in(&dir).parent(), state_path_in(&dir).parent());
+        assert_eq!(recordings_dir().unwrap().parent(), state_path().unwrap().parent());
     }
 
     #[test]

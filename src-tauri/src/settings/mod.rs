@@ -74,6 +74,41 @@ pub struct Settings {
     /// Story 12.2: other coding agents **New session…** can start in a Switchboard terminal
     /// (`kimi`, `qwen`, …). Nothing is run at load; `store::validate` drops unusable entries.
     pub agents: Vec<AgentSetting>,
+    /// Story 12.4: the opt-in, local-only activity recorder (`crate::recorder`). Off by default;
+    /// **Start recording** / **Stop recording** patch only `recorder.enabled` in the file.
+    pub recorder: RecorderSettings,
+}
+
+/// What `settings.recorder.screenshots` may be (Story 12.4); accepted and validated, but no
+/// screenshots are taken yet.
+pub const RECORDER_SCREENSHOTS: [&str; 3] = ["off", "on-error", "interval"];
+
+/// `settings.recorder` (Story 12.4). Out-of-range values are clamped by `store::validate`
+/// (banner `settings.recorder`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecorderSettings {
+    pub enabled: bool,
+    /// `off`, `on-error` or `interval` ([`RECORDER_SCREENSHOTS`]); no effect yet.
+    pub screenshots: String,
+    /// Seconds between interval screenshots, at least 15; no effect yet.
+    pub interval_s: u64,
+    /// Whole days of recordings kept, 1–90.
+    pub keep_days: u64,
+    /// The recordings folder's cap in MB, 20–2000.
+    pub max_mb: u64,
+}
+
+impl Default for RecorderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            screenshots: "off".to_string(),
+            interval_s: 60,
+            keep_days: 7,
+            max_mb: 200,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -92,6 +127,7 @@ impl Default for Settings {
             peers: PeerSettings::default(),
             close_to_tray: false,
             agents: Vec::new(),
+            recorder: RecorderSettings::default(),
         }
     }
 }
@@ -461,6 +497,9 @@ pub struct AppState {
     /// Story 12.2: the agent runs (`crate::agents`): each card's process state, attention and
     /// position. Memory only.
     pub agents: crate::agents::AgentRuns,
+    /// Story 12.4: the activity recorder (`crate::recorder`): its channel while on, the drop
+    /// counter, why it turned itself off. Memory only.
+    pub recorder: crate::recorder::Recorder,
 }
 
 impl AppState {
@@ -651,6 +690,11 @@ pub fn reload<R: Runtime>(app: &AppHandle<R>) -> bool {
             Ok(settings) => {
                 let changed = st.settings.binary_config() != settings.binary_config();
                 st.accept(settings);
+                // Story 12.4: a recorder that turned itself off stays off for the session, until
+                // Start recording asks again.
+                if state.recorder.failed().is_some() {
+                    st.settings.recorder.enabled = false;
+                }
                 changed
             }
             Err(err) => {
@@ -665,6 +709,8 @@ pub fn reload<R: Runtime>(app: &AppHandle<R>) -> bool {
     if nudge_on {
         crate::inbox::nudge_turned_on(app);
     }
+    // Story 12.4: the recorder follows `recorder.enabled`.
+    crate::recorder::sync(app);
     binaries_changed
 }
 
@@ -883,7 +929,8 @@ mod tests {
     #[test]
     fn snapshot_serialises_with_the_four_keys_the_ui_reads() {
         let json = serde_json::to_value(SettingsState::default().snapshot()).unwrap();
-        let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        keys.sort();
         assert_eq!(keys, ["banners", "binaries", "path", "settings"]);
 
         // Every status string and field name the frontend types (`src/ipc/index.ts`) rely on.
@@ -958,7 +1005,8 @@ mod tests {
                     "notifications": { "finished": true, "waiting": true, "review": true, "tray": true },
                     "peers": { "nudge": true },
                     "close_to_tray": false,
-                    "agents": []
+                    "agents": [],
+                    "recorder": { "enabled": false, "screenshots": "off", "interval_s": 60, "keep_days": 7, "max_mb": 200 }
                 },
                 "binaries": {
                     "claude": {

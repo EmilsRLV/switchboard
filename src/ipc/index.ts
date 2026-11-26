@@ -45,7 +45,33 @@ export type Settings = {
    * environment at start. Absent in a file from before this story.
    */
   agents?: AgentSetting[];
+  /**
+   * Story 12.4: the opt-in, local-only activity recorder. Start / Stop recording patch only
+   * `enabled`; `screenshots` is validated but has no effect yet. Absent in a file from before
+   * this story.
+   */
+  recorder?: RecorderSettings;
 };
+
+/** Mirrors `settings::RecorderSettings` (Story 12.4). */
+export type RecorderSettings = {
+  enabled: boolean;
+  screenshots: "off" | "on-error" | "interval";
+  interval_s: number;
+  keep_days: number;
+  max_mb: number;
+};
+
+/**
+ * The events the frontend may record (Story 12.4, `recorder::RecEvent`'s frontend kinds); Rust
+ * refuses any other kind and writes nothing while recording is off.
+ */
+export type FrontendRecEvent =
+  | { kind: "banner_shown"; id: string; text: string }
+  | { kind: "banner_cleared"; id: string; text: string }
+  | { kind: "notice"; text: string }
+  | { kind: "ipc_error"; command: string; message: string }
+  | { kind: "frontend_error"; message: string; stack: string | null };
 
 /** Mirrors `settings::AgentSetting` (Story 12.2): one entry of `settings.agents`. */
 export type AgentSetting = {
@@ -1122,6 +1148,10 @@ type Commands = {
   perf_typing: void;
   perf_get: PerfSnapshot;
   memory_activity: void;
+  recorder_set_enabled: SettingsSnapshot;
+  recorder_log: void;
+  recorder_export: string | null;
+  recorder_open_folder: void;
 };
 
 declare global {
@@ -1143,6 +1173,9 @@ export class NoTauriRuntimeError extends Error {
   }
 }
 
+/** The recorder's own commands (Story 12.4): their rejections are not recorded, so logging can never recurse. */
+export const RECORDER_COMMANDS: ReadonlySet<string> = new Set(["recorder_set_enabled", "recorder_log", "recorder_export", "recorder_open_folder"]);
+
 async function call<K extends keyof Commands>(
   command: K,
   args?: Record<string, unknown>,
@@ -1150,7 +1183,21 @@ async function call<K extends keyof Commands>(
   if (!hasTauriRuntime()) {
     throw new NoTauriRuntimeError(command);
   }
-  return invoke<Commands[K]>(command, args);
+  try {
+    return await invoke<Commands[K]>(command, args);
+  } catch (err) {
+    // Story 12.4: a rejection is recorded (Rust drops it while recording is off), fire and forget.
+    if (!RECORDER_COMMANDS.has(command)) logIpcError(command, err);
+    throw err;
+  }
+}
+
+/** Send one `ipc_error` line for `command`'s rejection; its own failure is ignored. */
+function logIpcError(command: string, err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  void Promise.resolve()
+    .then(() => invoke("recorder_log", { event: { kind: "ipc_error", command, message } }))
+    .catch(() => {});
 }
 
 /** `ipc::app_info` -- the Cargo package name and version. */
@@ -1614,6 +1661,39 @@ export function perfGet(): Promise<PerfSnapshot> {
 /** `ipc::memory_activity` (Story 9.6) -- input in this window: the memory target goes back to Normal. */
 export function memoryActivity(): Promise<void> {
   return call("memory_activity");
+}
+
+/**
+ * `ipc::recorder_set_enabled` (Story 12.4) -- Start / Stop recording: patch only
+ * `recorder.enabled` in `settings.json` and reload it. Resolves with the settings snapshot;
+ * rejects when the file cannot be written (the recorder stays as it was).
+ */
+export function recorderSetEnabled(enabled: boolean): Promise<SettingsSnapshot> {
+  return call("recorder_set_enabled", { enabled });
+}
+
+/** `ipc::recorder_log` (Story 12.4) -- record a frontend event (nothing while recording is off). */
+export function recorderLog(event: FrontendRecEvent): Promise<void> {
+  return call("recorder_log", { event });
+}
+
+/**
+ * `ipc::recorder_export` (Story 12.4) -- the lines in `fromMs..=toMs` and a README in one `.zip`,
+ * through Rust's save dialog. Resolves with the path written, or `null` when cancelled; rejects
+ * with `Nothing recorded yet. Run Start recording first.` without a recordings folder.
+ */
+export function recorderExport(fromMs: number, toMs: number): Promise<string | null> {
+  return call("recorder_export", { fromMs, toMs });
+}
+
+/** `ipc::recorder_export` without a window (Story 12.4): resolves when there is a recordings folder, else rejects as Export does. */
+export async function recorderCheck(): Promise<void> {
+  await call("recorder_export", {});
+}
+
+/** `ipc::recorder_open_folder` (Story 12.4) -- the recordings folder in the file manager; rejects as Export does without one. */
+export function recorderOpenFolder(): Promise<void> {
+  return call("recorder_open_folder");
 }
 
 /** `ipc::app_quit` -- exit the app with status 0. Resolves only if the exit did not happen. */

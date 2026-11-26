@@ -928,6 +928,9 @@ pub fn record_clear<R: Runtime>(app: &AppHandle<R>, node: &str, new_id: &str) ->
         (st.write_target(), st.workspace.clone())
     };
     persist_and_emit(app, target, &workspace);
+    // Story 12.4: the card's node id and the new real id.
+    let project = workspace.sessions.iter().find(|s| s.session_id == node).map(|s| s.project_id.clone()).or(live_project);
+    crate::recorder::record(app, crate::recorder::RecEvent::session_clear(node, new_id, project.as_deref()));
     true
 }
 
@@ -1929,7 +1932,7 @@ fn group_index(workspace: &Workspace, group_id: &str) -> Result<usize, String> {
 /// is the project's `groupId`.
 pub fn create_group<R: Runtime>(app: &AppHandle<R>, label: &str, project_id: &str) -> Result<WorkspaceSnapshot, String> {
     let label = normalise_group_label(label)?;
-    mutate_workspace(app, |ws| {
+    let snapshot = mutate_workspace(app, |ws| {
         let index = project_index(ws, project_id)?;
         let id = uuid::Uuid::new_v4().to_string();
         ws.groups.push(Group {
@@ -1941,13 +1944,29 @@ pub fn create_group<R: Runtime>(app: &AppHandle<R>, label: &str, project_id: &st
         ws.projects[index].group_id = Some(id);
         prune_empty_groups(ws);
         Ok(true)
-    })
+    })?;
+    let group = snapshot.workspace.projects.iter().find(|p| p.id == project_id).and_then(|p| p.group_id.clone());
+    record_group(app, "create", group.as_deref(), Some(project_id));
+    Ok(snapshot)
+}
+
+/// Story 12.4: a group change, by op (`create`, `add`, `remove`, `rename`, `color`, `collapse`,
+/// `expand`, `delete`), group id and project id; never the label.
+fn record_group<R: Runtime>(app: &AppHandle<R>, op: &str, group_id: Option<&str>, project_id: Option<&str>) {
+    crate::recorder::record(
+        app,
+        crate::recorder::RecEvent::GroupChange {
+            op: op.to_string(),
+            group_id: group_id.map(str::to_string),
+            project_id: project_id.map(str::to_string),
+        },
+    );
 }
 
 /// Move `project_id` into `group_id` (`group_add`); its old group is deleted if that leaves it
 /// empty. Already a member: nothing changes.
 pub fn add_to_group<R: Runtime>(app: &AppHandle<R>, group_id: &str, project_id: &str) -> Result<WorkspaceSnapshot, String> {
-    mutate_workspace(app, |ws| {
+    let snapshot = mutate_workspace(app, |ws| {
         let index = project_index(ws, project_id)?;
         group_index(ws, group_id)?;
         if ws.projects[index].group_id.as_deref() == Some(group_id) {
@@ -1956,26 +1975,34 @@ pub fn add_to_group<R: Runtime>(app: &AppHandle<R>, group_id: &str, project_id: 
         ws.projects[index].group_id = Some(group_id.to_string());
         prune_empty_groups(ws);
         Ok(true)
-    })
+    })?;
+    record_group(app, "add", Some(group_id), Some(project_id));
+    Ok(snapshot)
 }
 
 /// Take `project_id` out of its group (`group_remove`); the group is deleted if it is now
 /// empty. The project's position is kept. Not in a group: nothing changes.
 pub fn remove_from_group<R: Runtime>(app: &AppHandle<R>, project_id: &str) -> Result<WorkspaceSnapshot, String> {
-    mutate_workspace(app, |ws| {
+    let mut left: Option<String> = None;
+    let snapshot = mutate_workspace(app, |ws| {
         let index = project_index(ws, project_id)?;
-        if ws.projects[index].group_id.take().is_none() {
+        let Some(group) = ws.projects[index].group_id.take() else {
             return Ok(false);
-        }
+        };
+        left = Some(group);
         prune_empty_groups(ws);
         Ok(true)
-    })
+    })?;
+    if left.is_some() {
+        record_group(app, "remove", left.as_deref(), Some(project_id));
+    }
+    Ok(snapshot)
 }
 
 /// Rename a group (`group_rename`) under the label rules; the same label again changes nothing.
 pub fn rename_group<R: Runtime>(app: &AppHandle<R>, group_id: &str, label: &str) -> Result<WorkspaceSnapshot, String> {
     let label = normalise_group_label(label)?;
-    mutate_workspace(app, |ws| {
+    let snapshot = mutate_workspace(app, |ws| {
         let index = group_index(ws, group_id)?;
         let group = &mut ws.groups[index];
         if group.label == label {
@@ -1983,7 +2010,9 @@ pub fn rename_group<R: Runtime>(app: &AppHandle<R>, group_id: &str, label: &str)
         }
         group.label = label;
         Ok(true)
-    })
+    })?;
+    record_group(app, "rename", Some(group_id), None);
+    Ok(snapshot)
 }
 
 /// Set or clear a group's colour (`group_set_color`); anything outside [`GROUP_COLORS`] is
@@ -1993,7 +2022,7 @@ pub fn set_group_color<R: Runtime>(app: &AppHandle<R>, group_id: &str, color: Op
         return Err(REFUSE_GROUP_COLOR.to_string());
     }
     let color = color.map(str::to_string);
-    mutate_workspace(app, |ws| {
+    let snapshot = mutate_workspace(app, |ws| {
         let index = group_index(ws, group_id)?;
         let group = &mut ws.groups[index];
         if group.color == color {
@@ -2001,12 +2030,14 @@ pub fn set_group_color<R: Runtime>(app: &AppHandle<R>, group_id: &str, color: Op
         }
         group.color = color;
         Ok(true)
-    })
+    })?;
+    record_group(app, "color", Some(group_id), None);
+    Ok(snapshot)
 }
 
 /// Collapse or expand a group (`group_collapse`); kept across restarts.
 pub fn set_group_collapsed<R: Runtime>(app: &AppHandle<R>, group_id: &str, collapsed: bool) -> Result<WorkspaceSnapshot, String> {
-    mutate_workspace(app, |ws| {
+    let snapshot = mutate_workspace(app, |ws| {
         let index = group_index(ws, group_id)?;
         let group = &mut ws.groups[index];
         if group.collapsed == collapsed {
@@ -2014,19 +2045,23 @@ pub fn set_group_collapsed<R: Runtime>(app: &AppHandle<R>, group_id: &str, colla
         }
         group.collapsed = collapsed;
         Ok(true)
-    })
+    })?;
+    record_group(app, if collapsed { "collapse" } else { "expand" }, Some(group_id), None);
+    Ok(snapshot)
 }
 
 /// Delete a group (`group_delete`); its members stay on the canvas as plain projects.
 pub fn delete_group<R: Runtime>(app: &AppHandle<R>, group_id: &str) -> Result<WorkspaceSnapshot, String> {
-    mutate_workspace(app, |ws| {
+    let snapshot = mutate_workspace(app, |ws| {
         let index = group_index(ws, group_id)?;
         ws.groups.remove(index);
         for project in ws.projects.iter_mut().filter(|p| p.group_id.as_deref() == Some(group_id)) {
             project.group_id = None;
         }
         Ok(true)
-    })
+    })?;
+    record_group(app, "delete", Some(group_id), None);
+    Ok(snapshot)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2150,6 +2185,21 @@ pub fn add_edge<R: Runtime>(app: &AppHandle<R>, from: &NodeRef, to: &NodeRef) ->
 /// [`add_edge`] with its label (normalised as [`set_edge_label`] stores it) in the same step
 /// (Story 7.2's `link`).
 pub fn add_edge_labelled<R: Runtime>(app: &AppHandle<R>, from: &NodeRef, to: &NodeRef, label: Option<&str>) -> Result<Edge, String> {
+    let added = add_edge_inner(app, from, to, label);
+    // Story 12.4: the edge, its kind, and `added` or the refusal.
+    let info = match &added {
+        Ok(edge) => crate::recorder::EdgeInfo {
+            id: Some(edge.id.clone()),
+            kind: Some(crate::recorder::json_label(&edge.kind)),
+            result: "added".to_string(),
+        },
+        Err(err) => crate::recorder::EdgeInfo { id: None, kind: None, result: err.clone() },
+    };
+    crate::recorder::record(app, crate::recorder::RecEvent::EdgeAdd(info));
+    added
+}
+
+fn add_edge_inner<R: Runtime>(app: &AppHandle<R>, from: &NodeRef, to: &NodeRef, label: Option<&str>) -> Result<Edge, String> {
     let label = normalise_edge_label(label);
     let state = app.state::<AppState>();
     let (target, workspace, edge) = {
@@ -2350,7 +2400,7 @@ pub fn normalise_label(raw: &str, max: usize) -> Option<String> {
 pub fn set_edge_label<R: Runtime>(app: &AppHandle<R>, id: &str, label: Option<&str>) -> Result<WorkspaceSnapshot, String> {
     let label = normalise_edge_label(label);
     let state = app.state::<AppState>();
-    let (target, workspace) = {
+    let (target, workspace, info) = {
         let mut st = state.write_workspace();
         let edge = st
             .workspace
@@ -2361,10 +2411,17 @@ pub fn set_edge_label<R: Runtime>(app: &AppHandle<R>, id: &str, label: Option<&s
         if edge.label == label {
             return Ok(st.snapshot());
         }
+        // Story 12.4: the label is recorded as `set` or `cleared`, never its text.
+        let info = crate::recorder::EdgeInfo {
+            id: Some(edge.id.clone()),
+            kind: Some(crate::recorder::json_label(&edge.kind)),
+            result: if label.is_some() { "set" } else { "cleared" }.to_string(),
+        };
         edge.label = label;
         st.revision += 1;
-        (st.write_target(), st.workspace.clone())
+        (st.write_target(), st.workspace.clone(), info)
     };
+    crate::recorder::record(app, crate::recorder::RecEvent::EdgeLabel(info));
     Ok(persist_and_emit(app, target, &workspace))
 }
 
@@ -2372,16 +2429,23 @@ pub fn set_edge_label<R: Runtime>(app: &AppHandle<R>, id: &str, label: Option<&s
 /// `Err` and nothing changes.
 pub fn remove_edge<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<WorkspaceSnapshot, String> {
     let state = app.state::<AppState>();
-    let (target, workspace) = {
+    let (target, workspace, kind) = {
         let mut st = state.write_workspace();
-        let before = st.workspace.edges.len();
-        st.workspace.edges.retain(|e| e.id != id);
-        if st.workspace.edges.len() == before {
+        let Some(kind) = st.workspace.edges.iter().find(|e| e.id == id).map(|e| e.kind) else {
             return Err("unknown edge".to_string());
-        }
+        };
+        st.workspace.edges.retain(|e| e.id != id);
         st.revision += 1;
-        (st.write_target(), st.workspace.clone())
+        (st.write_target(), st.workspace.clone(), kind)
     };
+    crate::recorder::record(
+        app,
+        crate::recorder::RecEvent::EdgeRemove(crate::recorder::EdgeInfo {
+            id: Some(id.to_string()),
+            kind: Some(crate::recorder::json_label(&kind)),
+            result: "removed".to_string(),
+        }),
+    );
     Ok(persist_and_emit(app, target, &workspace))
 }
 
@@ -5096,7 +5160,8 @@ mod tests {
             skipped: vec!["x.txt".into()],
         };
         let json = serde_json::to_value(&result).unwrap();
-        let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        keys.sort();
         assert_eq!(keys, ["added", "existing", "skipped", "snapshot"]);
         assert_eq!(json["added"], serde_json::json!(["a"]));
         assert_eq!(json["skipped"], serde_json::json!(["x.txt"]));
