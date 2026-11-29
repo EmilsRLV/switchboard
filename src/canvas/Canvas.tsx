@@ -51,6 +51,7 @@ import { isTourOn, tourFirstFrame } from "../state/tour";
 import { AgentNode, BranchNode, MoreNode, SessionNode } from "./ChildNode";
 import { FORK_HANDLE, checkFlowLink, linkFlowEdges, nodeRefOfFlowId, type LinkEdgeData, type LinkFlowEdge } from "./edges";
 import { GhostCard } from "./GhostCard";
+import { RecMark } from "./RecMark";
 import { GroupCardNode, GroupFrameNode } from "./GroupNode";
 import { MAX_ZOOM, MIN_ZOOM } from "./limits";
 import {
@@ -213,6 +214,8 @@ export function Canvas() {
       </ReactFlowProvider>
       {/* Story 11.3: the ghost card, centred in the canvas element while there is no project. */}
       {empty && <GhostCard />}
+      {/* Story 12.4: the `rec` mark, top-right, while the activity recorder is on. */}
+      <RecMark />
     </div>
   );
 }

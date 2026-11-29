@@ -405,6 +405,12 @@ fn change<R: Runtime>(app: &AppHandle<R>, key: &str, job: Option<u64>, entry: Op
     if before == entry {
         return true;
     }
+    // Story 12.4: an injection's state (pending, applied, notified, failed), never its detail.
+    if let Some(entry) = &entry
+        && before.as_ref().is_none_or(|b| b.state != entry.state)
+    {
+        state.recorder.record(&crate::recorder::RecEvent::edge_inject(key, entry));
+    }
     match entry {
         Some(entry) => inner.entries.insert(key.to_string(), entry),
         None => inner.entries.remove(key),

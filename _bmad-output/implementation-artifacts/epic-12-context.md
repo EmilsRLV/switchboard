@@ -4,7 +4,7 @@
 
 ## Goal
 
-Using 0.2.0 day to day, the operator hit four problems: `/clear` left the old card behind and added a new one, so session lists grew with every clear; other coding agents (Kimi Code `kimi.exe`, Qwen Code `qwen.exe`) could only be run by hand in a plain terminal and were invisible on the canvas; on a busy canvas related projects could not be kept together and found at a glance; and when something odd happened there was no record to look back at. This epic fixes them in that order: a cleared session keeps its card, other agents get basic cards, projects can be grouped into named frames, and an opt-in local activity recorder captures what happened. Stories 12.1 and 12.2 have landed; the agent-card requirement (FR-SESS-12) and the narrowed out-of-scope line are already in the PRD. The other new requirements (FR-SESS-11 following `/clear`, FR-CANVAS-9 project groups, FR-SYS-7 activity recorder) are added to the PRD's lists by their stories; until then the epic text is the source.
+Using 0.2.0 day to day, the operator hit four problems: `/clear` left the old card behind and added a new one, so session lists grew with every clear; other coding agents (Kimi Code `kimi.exe`, Qwen Code `qwen.exe`) could only be run by hand in a plain terminal and were invisible on the canvas; on a busy canvas related projects could not be kept together and found at a glance; and when something odd happened there was no record to look back at. This epic fixes them in that order: a cleared session keeps its card, other agents get basic cards, projects can be grouped into named frames, and an opt-in local activity recorder captures what happened. Stories 12.1, 12.2 and 12.3 have landed; FR-SESS-12 (agent cards) and FR-CANVAS-9 (project groups) are in the PRD. FR-SYS-7 (activity recorder) is added to the PRD's lists by Story 12.4; until then the epic text is the source.
 
 ## Stories
 
@@ -28,10 +28,10 @@ Using 0.2.0 day to day, the operator hit four problems: `/clear` left the old ca
 - **Stack.** React 19 + `@xyflow/react` canvas with custom node components; Zustand state; Rust (Tauri 2) owns the workspace model and all writes to `workspace.json`.
 - **Cleared sessions (12.1, landed).** No re-key: a card keeps its stable node id and `SessionRef.clearedInto` lists the later real ids; hooks, the poll, discovery, resume/fork and MCP map real ids to the node id (`graph::node_id`, `current_id`). The recorder logs clears.
 - **Agents (12.2, landed).** `settings.agents: [{ name, command, args, env }]`; agents run in a `TermKind::Agent` terminal (`agent:<uuid>`) tracked by the in-memory `AgentRuns` registry (`src-tauri/src/agents.rs`) and shown as `ChildKind::Agent` cards (positions memory only). They count toward a project's `N live`, take the attention colour on an unseen exit (`AgentMeta.attention`), and cannot be edge ends. Not yet in the MCP listing or the palette per agent (deferred).
-- **Groups (12.3).**
-  - Data: `groups: [{ id, label, color|null, collapsed, position|null }]` and `Project.groupId: string|null`. A project is in at most one group; removing a project drops it from its group; an empty group is deleted.
-  - Rust owns every change through IPCs (`group_create`, `group_rename`, `group_set_color`, `group_collapse`, `group_add`, `group_remove`), each validating ids and writing once, with tests per IPC and per refusal.
-  - Moving a group moves all members in one `nodes_move` write. Group labels follow the edge-label rules (blank refused, control characters stripped, cut to 60 characters).
+- **Groups (12.3, landed).**
+  - Data: `groups: [{ id, label, color|null, collapsed }]` (no stored position: frame and card derive from members) and `Project.groupId`. Load validation under banner `workspace.groups`.
+  - IPCs `group_create/add/remove/rename/set_color/collapse/delete` and `workspace_move_nodes` (all-or-nothing) in `graph/mod.rs`; labels via shared `normalise_label(raw, max)`; colours `slate|sage|sand|rose|sky`.
+  - The palette gained a **prompt mode** (`openPrompt`, `src/state/palette.ts`) for typed input; runtime commands via `registerCommand` (Go to group).
 - **Recorder (12.4).**
   - Settings: `recorder { enabled, screenshots: off|on-error|interval, interval_s ≥15, keep_days 1–90, max_mb 20–2000 }`, out-of-range values clamped with a banner. Start/Stop recording writes `settings.json` (the only setting the app writes besides first-launch detection).
   - Files: JSON lines in `recordings/<YYYY-MM-DD>.jsonl` beside `state.json`, screenshots in `recordings/<date>/<time>.png`. Events cover app start/stop, session lifecycle and re-key, agent runs, live-state changes, hook/MCP refusals, edge and group changes, banners, notices, IPC and frontend errors.

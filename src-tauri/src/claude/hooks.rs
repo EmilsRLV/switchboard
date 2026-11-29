@@ -310,6 +310,23 @@ struct Inner {
     /// Story 12.1: what a `/clear` on a session's token is reported to (the app records the new
     /// id in the card's chain, `crate::graph::record_clear`); `None` until the app sets it.
     on_clear: Mutex<Option<Clear>>,
+    /// Story 12.4: what a refusal is reported to (`(mcp, reason)`; the app records it); `None`
+    /// until the app sets it. Never given a token.
+    on_refusal: Mutex<Option<Refusal>>,
+}
+
+/// Told `(mcp, reason)` of a refused hook (`mcp: false`) or `/mcp` (`mcp: true`) request.
+pub type Refusal = Arc<dyn Fn(bool, &str) + Send + Sync>;
+
+/// The reason a refused hook request goes by, from its reply's status (Diagnostics counts it).
+pub fn refusal_reason(status: StatusCode) -> String {
+    match status {
+        StatusCode::NOT_FOUND => "not found".to_string(),
+        StatusCode::UNAUTHORIZED => UNKNOWN_TOKEN.to_string(),
+        StatusCode::PAYLOAD_TOO_LARGE => BODY_TOO_LARGE.to_string(),
+        StatusCode::REQUEST_TIMEOUT => READ_TIMED_OUT.to_string(),
+        other => other.as_u16().to_string(),
+    }
 }
 
 /// Told `(node id, new session id)` when a session on a token was cleared (Story 12.1).
@@ -366,6 +383,18 @@ impl Hooks {
     /// Report every `/clear` from now on to `clear` (Story 12.1).
     pub fn set_on_clear(&self, clear: Clear) {
         *lock(&self.inner.on_clear) = Some(clear);
+    }
+
+    /// Story 12.4: report every refused hook or `/mcp` request from now on to `refusal`.
+    pub fn set_on_refusal(&self, refusal: Refusal) {
+        *lock(&self.inner.on_refusal) = Some(refusal);
+    }
+
+    fn report_refusal(&self, mcp: bool, reason: &str) {
+        let refusal = lock(&self.inner.on_refusal).clone();
+        if let Some(refusal) = refusal {
+            refusal(mcp, reason);
+        }
     }
 
     /// How many sessions hold a token.
@@ -437,6 +466,8 @@ impl Hooks {
         while ring.len() > MCP_REFUSAL_RING {
             ring.pop_front();
         }
+        drop(ring);
+        self.report_refusal(true, reason);
     }
 
     fn count(counter: &AtomicU64) {
@@ -647,6 +678,7 @@ fn empty(status: StatusCode) -> Response {
 /// the reply.
 pub(crate) async fn refuse(ctx: &Ctx, status: StatusCode, body: Option<(Body, Option<u64>)>) -> Response {
     Hooks::count(&ctx.hooks.inner.refused);
+    ctx.hooks.report_refusal(false, &refusal_reason(status));
     if let Some((body, declared)) = body
         && declared.is_none_or(|len| len <= DRAIN_CAP as u64)
     {
@@ -872,6 +904,13 @@ pub fn start_on<R: Runtime>(app: &AppHandle<R>, bound: std::io::Result<TcpListen
             crate::graph::record_clear(&app, &node, &new_id);
         });
     }));
+    // Story 12.4: refusals go to the recorder with their Diagnostics reason, never a token.
+    let refusal_app = app.clone();
+    state.hooks.set_on_refusal(Arc::new(move |mcp, reason| {
+        let reason = reason.to_string();
+        let event = if mcp { crate::recorder::RecEvent::McpRefused { reason } } else { crate::recorder::RecEvent::HookRefused { reason } };
+        crate::recorder::record(&refusal_app, event);
+    }));
     let router = router_with(state.hooks.clone(), apply, tools, cancel);
     let handle = app.clone();
     Some(tauri::async_runtime::spawn(async move {
@@ -901,6 +940,15 @@ fn fail<R: Runtime>(app: &AppHandle<R>, cause: &str) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_reason_is_named_from_its_status() {
+        assert_eq!(refusal_reason(StatusCode::NOT_FOUND), "not found");
+        assert_eq!(refusal_reason(StatusCode::UNAUTHORIZED), UNKNOWN_TOKEN);
+        assert_eq!(refusal_reason(StatusCode::PAYLOAD_TOO_LARGE), BODY_TOO_LARGE);
+        assert_eq!(refusal_reason(StatusCode::REQUEST_TIMEOUT), READ_TIMED_OUT);
+        assert_eq!(refusal_reason(StatusCode::METHOD_NOT_ALLOWED), "405");
+    }
     use std::io::{Read, Write};
     use std::net::TcpStream;
 

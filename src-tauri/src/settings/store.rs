@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::{AgentSetting, Banner, PollSettings, SCHEMA_VERSION, Settings};
+use super::{AgentSetting, Banner, PollSettings, RECORDER_SCREENSHOTS, RecorderSettings, SCHEMA_VERSION, Settings};
 use crate::persist;
 
 pub use crate::persist::ParseError;
@@ -76,7 +76,56 @@ pub fn validate(settings: &mut Settings) -> Vec<Banner> {
     if let Some(banner) = validate_agents(&mut settings.agents) {
         banners.push(banner);
     }
+    if let Some(banner) = validate_recorder(&mut settings.recorder) {
+        banners.push(banner);
+    }
     banners
+}
+
+/// Story 12.4: clamp `interval_s` to at least 15, `keep_days` to 1–90 and `max_mb` to 20–2000,
+/// and reset an unknown `screenshots` value to `off`. One banner (`settings.recorder`) names
+/// every value changed; `None` when none was.
+pub fn validate_recorder(recorder: &mut RecorderSettings) -> Option<Banner> {
+    let mut changed = Vec::new();
+    let mut clamp = |name: &str, value: &mut u64, min: u64, max: u64| {
+        let clamped = (*value).clamp(min, max);
+        if clamped != *value {
+            changed.push(format!("{name} ({clamped})"));
+            *value = clamped;
+        }
+    };
+    clamp("interval_s", &mut recorder.interval_s, 15, u64::MAX);
+    clamp("keep_days", &mut recorder.keep_days, 1, 90);
+    clamp("max_mb", &mut recorder.max_mb, 20, 2000);
+    if !RECORDER_SCREENSHOTS.contains(&recorder.screenshots.as_str()) {
+        recorder.screenshots = RecorderSettings::default().screenshots;
+        changed.push("screenshots (off)".to_string());
+    }
+    (!changed.is_empty()).then(|| Banner::new("settings.recorder", format!("settings.recorder out of range; using {}", changed.join(", "))))
+}
+
+/// Story 12.4: set only `recorder.enabled` in the settings file at `path`, keeping every other
+/// key, value and the key order (`serde_json`'s `preserve_order`); a missing `recorder` object is
+/// added (at the end). The only setting the app writes besides first-launch detection. A file
+/// that is missing, unreadable or not a JSON object is an `Err` and nothing is written.
+pub fn patch_recorder_enabled(path: &Path, enabled: bool) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) => return Err(format!("cannot read settings: {err}")),
+    };
+    let mut value: serde_json::Value = persist::parse_json(&text).map_err(|err| format!("settings.json:{err}"))?;
+    let root = value.as_object_mut().ok_or_else(|| "settings.json is not a JSON object".to_string())?;
+    let recorder = root
+        .entry("recorder")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !recorder.is_object() {
+        *recorder = serde_json::Value::Object(serde_json::Map::new());
+    }
+    recorder
+        .as_object_mut()
+        .expect("just made an object")
+        .insert("enabled".to_string(), serde_json::Value::Bool(enabled));
+    persist::write_atomic_json(path, &value).map_err(|err| format!("cannot write settings: {err}"))
 }
 
 /// The name Switchboard's own agent goes by: an entry may not take it.
@@ -170,8 +219,9 @@ mod tests {
         let text = to_json(&Settings::default());
         assert!(text.starts_with("{\n  \"version\": 1,\n"), "version comes first:\n{text}");
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        // `Value` objects are sorted maps; compare the key set, not the on-disk order.
-        let top: Vec<&String> = json.as_object().unwrap().keys().collect();
+        // Compare the key set, not the on-disk order.
+        let mut top: Vec<&String> = json.as_object().unwrap().keys().collect();
+        top.sort();
         assert_eq!(
             top,
             [
@@ -184,12 +234,16 @@ mod tests {
                 "notifications",
                 "peers",
                 "poll",
+                "recorder",
                 "shell",
                 "theme",
                 "version",
                 "worktrees_root"
             ]
         );
+        for key in ["enabled", "screenshots", "interval_s", "keep_days", "max_mb"] {
+            assert!(json["recorder"].get(key).is_some(), "recorder.{key} missing");
+        }
         assert!(json["claude"].get("path").is_some());
         assert!(json["git"].get("path").is_some());
         for key in ["model", "effort", "permission_mode"] {
@@ -201,6 +255,83 @@ mod tests {
         assert!(json["notifications"].get("waiting").is_some());
         assert!(json["notifications"].get("review").is_some());
         assert!(json["notifications"].get("tray").is_some());
+    }
+
+    #[test]
+    fn recorder_defaults_to_off_and_parses_with_its_defaults() {
+        let r = parse("{}").unwrap().recorder;
+        assert_eq!((r.enabled, r.screenshots.as_str(), r.interval_s, r.keep_days, r.max_mb), (false, "off", 60, 7, 200));
+        let r = parse(r#"{ "recorder": { "enabled": true } }"#).unwrap().recorder;
+        assert!(r.enabled);
+        assert_eq!(r.keep_days, 7);
+    }
+
+    #[test]
+    fn validate_clamps_the_recorder_in_one_banner() {
+        let mut s = parse(r#"{ "recorder": { "interval_s": 5, "keep_days": 400, "max_mb": 1, "screenshots": "x" } }"#).unwrap();
+        let banners = validate(&mut s);
+        assert_eq!(banners.len(), 1, "{banners:?}");
+        assert_eq!(banners[0].id, "settings.recorder");
+        assert_eq!((s.recorder.interval_s, s.recorder.keep_days, s.recorder.max_mb, s.recorder.screenshots.as_str()), (15, 90, 20, "off"));
+        let mut s = parse(r#"{ "recorder": { "keep_days": 0, "max_mb": 5000 } }"#).unwrap();
+        validate(&mut s);
+        assert_eq!((s.recorder.keep_days, s.recorder.max_mb), (1, 2000));
+        let mut s = parse(r#"{ "recorder": { "screenshots": "on-error", "interval_s": 15, "keep_days": 90, "max_mb": 2000 } }"#).unwrap();
+        assert!(validate(&mut s).is_empty());
+        assert_eq!(s.recorder.screenshots, "on-error");
+    }
+
+    #[test]
+    fn the_enabled_patch_keeps_every_other_key_value_and_the_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let text = "{
+  \"theme\": \"light\",
+  \"zeta\": 1,
+  \"recorder\": { \"keep_days\": 3, \"enabled\": false, \"max_mb\": 50 },
+  \"alpha\": { \"b\": 2, \"a\": [1, 2] }
+}
+";
+        std::fs::write(&path, text).unwrap();
+        patch_recorder_enabled(&path, true).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&after).unwrap();
+        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["theme", "zeta", "recorder", "alpha"]);
+        let inner: Vec<&String> = value["recorder"].as_object().unwrap().keys().collect();
+        assert_eq!(inner, ["keep_days", "enabled", "max_mb"]);
+        assert_eq!(value["recorder"]["enabled"], true);
+        assert_eq!(value["recorder"]["keep_days"], 3);
+        let alpha: Vec<&String> = value["alpha"].as_object().unwrap().keys().collect();
+        assert_eq!(alpha, ["b", "a"]);
+        assert_eq!(value["theme"], "light");
+        assert_eq!(value["zeta"], 1);
+    }
+
+    #[test]
+    fn the_enabled_patch_adds_a_missing_recorder_object_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ \"version\": 1, \"theme\": \"dark\" }").unwrap();
+        patch_recorder_enabled(&path, true).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["version", "theme", "recorder"]);
+        assert_eq!(value["recorder"], serde_json::json!({ "enabled": true }));
+        assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()).unwrap().recorder.keep_days, 7);
+    }
+
+    #[test]
+    fn the_enabled_patch_refuses_a_broken_or_missing_file_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(patch_recorder_enabled(&path, true).is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, "{ broken").unwrap();
+        assert!(patch_recorder_enabled(&path, true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        std::fs::write(&path, "[1]").unwrap();
+        assert!(patch_recorder_enabled(&path, true).is_err());
     }
 
     #[test]

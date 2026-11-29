@@ -53,6 +53,11 @@ const ALLOW_LIST: readonly Exemption[] = [
   { file: "/src/components/EdgePane.tsx", handler: "onKeyDown", reason: `${FIELD} (Enter saves the label)` },
   // -- Elsewhere tray: the tray has no selected row ----------------------------------------------
   { file: "/src/components/ElsewhereTray.tsx", handler: "() => void addElsewhereFolder(row.cwd)", reason: `${ITEM} (this row's folder; the tray has no selection)` },
+  // -- Export recording sheet (Story 12.4) -------------------------------------------------------
+  { file: "/src/components/ExportRecordingPane.tsx", handler: "() => pick(id)", reason: `${FIELD} (a window preset radio); palette: recorder.save exports` },
+  { file: "/src/components/ExportRecordingPane.tsx", handler: "(e) => setFrom(e.target.value)", reason: `${FIELD} (From)` },
+  { file: "/src/components/ExportRecordingPane.tsx", handler: "(e) => setTo(e.target.value)", reason: `${FIELD} (To)` },
+  { file: "/src/components/ExportRecordingPane.tsx", handler: "onKeyDown", reason: `${FIELD} (Enter in a field runs recorder.save)` },
   // -- import pane -------------------------------------------------------------------------------
   { file: "/src/components/ImportPane.tsx", handler: "() => toggle(project.cwd)", reason: `${ITEM} (ticks one folder); palette: import.addSelected adds the ticked ones` },
   // -- launch sheet --------------------------------------------------------------------------------

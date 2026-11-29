@@ -26,6 +26,7 @@ const PANE_PAGES: Readonly<Record<Pane, string | null>> = {
   settings: "settings",
   worktree: "branches",
   removeWorktree: "branches",
+  exportRecording: "settings",
   help: null,
 };
 

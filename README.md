@@ -65,11 +65,12 @@ build over the old one.
 dismissed, the last version whose changes you have seen, whether the canvas hints are hidden or shown
 (`hints.hidden`), and whether the first-run tour was taken (`tour.done`); never hand-edited, and deleting it
 resets only the checklist, the seen version, the hints setting and the tour (which starts on its own only on
-a fresh profile); on an existing profile that brings the `new in <version>` chip back once):
+a fresh profile); on an existing profile that brings the `new in <version>` chip back once). Once **Start
+recording** has been run, a `recordings/` folder sits there too (see [Activity recorder](#activity-recorder)):
 
 | OS | Folder |
 |---|---|
-| Windows | `%APPDATA%\switchboard\` (`settings.json`, `workspace.json`, `state.json`) |
+| Windows | `%APPDATA%\switchboard\` (`settings.json`, `workspace.json`, `state.json`, `recordings\`) |
 | Linux | `$XDG_CONFIG_HOME/switchboard/` (default `~/.config/switchboard/`) |
 
 Uninstalling leaves them in place; delete the folder for a truly clean start. Switchboard reads Claude Code's
@@ -1751,8 +1752,10 @@ never sent anywhere. [`scripts/perf/measure.ps1`](scripts/perf/measure.ps1) repe
 
 ## Settings
 
-One human-editable JSON file, written with every key present on first launch and never rewritten after
-that. There is no settings form: `ctrl+,` opens a read-only pane (Esc closes) showing the file path with a
+One human-editable JSON file, written with every key present on first launch. After that the app writes one
+key only: **Start recording** / **Stop recording** set `recorder.enabled`, keeping every other key, value and
+the key order (a missing `recorder` object is added). Those two commands and first-launch detection are the only
+writes. There is no settings form: `ctrl+,` opens a read-only pane (Esc closes) showing the file path with a
 "Reveal file" button, the detected binaries with a "Re-detect" button, and the effective values; edit the
 file itself.
 
@@ -1785,6 +1788,11 @@ The location is `dirs::config_dir()/switchboard`, so it also resolves on macOS
 | `notifications.tray` | `true` | Send the one OS toast `Switchboard is still running in the tray` the first time in a run the window is closed to the tray. |
 | `peers.nudge` | `true` | Nudge a session that has new peer messages with one injected line once it is idle (see [Peer messages](#peer-messages-send-and-inbox)); `false` shows the `N new` badge only. Review line comments (see [Line comments](#line-comments)) are typed either way. |
 | `agents` | `[]` | Other coding agents the launch sheet can start (see [Other coding agents](#other-coding-agents)): `[{ "name": "kimi", "command": "kimi", "args": [], "env": { "KIMI_API_KEY": "${env:KIMI_API_KEY}" } }]`. `command` is resolved at start like `claude.path`; `args` are separate arguments. An `env` value written `${env:NAME}` is read from Switchboard's environment at start; **any other value is stored in plain text** in this file. An entry with a blank, duplicate or `claude` name, or an env name that is not `[A-Za-z_][A-Za-z0-9_]*` or is a parent-session variable, is dropped with a `settings.agents` banner naming it and why. Nothing is run at load. The settings pane shows env names, never their values. |
+| `recorder.enabled` | `false` | The activity recorder (see [Activity recorder](#activity-recorder)); set by **Start recording** / **Stop recording**. |
+| `recorder.keep_days` | `7` | Whole days of recordings kept, `1`–`90`. |
+| `recorder.max_mb` | `200` | The recordings folder's cap in MB, `20`–`2000`; the oldest days go first, never today's. |
+| `recorder.screenshots` | `"off"` | `off`, `on-error` or `interval`. Validated, but no screenshots are taken yet. |
+| `recorder.interval_s` | `60` | Seconds between interval screenshots, at least `15`. Not used yet. |
 
 Binary detection: `claude` is searched on PATH, then `~/.local/bin`; `git` on PATH. Each one found is run
 with `--version` (5 s timeout) and its version recorded. A configured `*.path` may be absolute, start with
@@ -1808,6 +1816,31 @@ banner says so and edits apply on the next launch). Missing keys take their defa
 ignored; a UTF-8 BOM is tolerated. Broken JSON shows a banner with `settings.json:line:col` and the parse
 message while the last good settings stay in force; fixing the file clears the banner. A `version` newer
 than this build understands, or a poll interval of `0` (replaced by its default), is reported as a banner.
+So is a `recorder` value out of range (clamped, or `screenshots` reset to `off`; one `settings.recorder` banner).
+
+### Activity recorder
+
+Off by default and local only. **Start recording** (palette, bindable) writes one JSON line per notable
+event to `recordings/<YYYY-MM-DD>.jsonl` (UTC date) beside `state.json`, each `{"t":"<RFC 3339 UTC>","kind":…}`:
+app start and stop, recorder on and off, session launch, resume, fork, stop, `/clear` (the card's node id and
+the new id) and exit, agent start, stop and exit, live-state changes (`hook` or `poll`), hook and MCP refusals
+(the Diagnostics reason), edge and group changes, banners shown and cleared, notices, IPC and frontend
+errors, and `dropped` (lines a slow disk made it drop). A line carries ids, names and flags only: never a
+prompt, the system prompt, terminal output, file contents, an env value or a token. While it is on, a small
+`rec` mark sits at the canvas's top-right (tooltip `Recording · <folder>`).
+
+Writing never blocks the UI, a launch or a hook reply: lines go through a bounded queue to one writer, and a
+full queue drops lines and counts them. A disk error turns the recorder off for the session with one notice,
+`Recording stopped: <reason>`, never a banner. Retention runs at the start and hourly: whole days, oldest
+first, while a day is older than `keep_days` or the folder is over `max_mb`; today's file and anything that
+is not a `*.jsonl` directly in `recordings/` are never touched.
+
+**Export recording…** asks for a window (last 15 minutes, last hour, today since local midnight, or
+from–to), then where to save one `.zip` holding `recording.jsonl` (the window's lines, in order) and
+`README.txt` (app version, OS, and the settings with every `agents[].env` value as `"…"`). Home paths, in the
+lines and the README, show as `~`. **Open recordings folder** opens the folder. Before recording was ever on,
+both say `Nothing recorded yet. Run Start recording first.` Nothing leaves the machine unless you send the
+export.
 
 Layout follows [`architecture.md` §8](_bmad-output/planning-artifacts/architecture.md): `src/` is the React
 app (`ipc/` is the only place Rust is called, `commands/` the command registry, dispatcher and built-in

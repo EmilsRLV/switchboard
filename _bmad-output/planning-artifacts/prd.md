@@ -128,6 +128,7 @@ Requirements are numbered `FR-<area>-<n>` so epics and specs can cite them. "Mus
 | FR-SYS-4 | Notifications (OS toast) for `waiting`, `finished`, review requests; toggle per kind. | Should |
 | FR-SYS-5 | Tray icon with live-session summary; close-to-tray option. | Should |
 | FR-SYS-6 | Auto-update. | Later |
+| FR-SYS-7 | **Activity recorder** (Story 12.4): opt-in and local only (`settings.recorder`, off by default; Start / Stop recording patch only `recorder.enabled`). One JSON line per notable event (app, session lifecycle and clears, agent runs, live-state changes, hook/MCP refusals, edge and group changes, banners, notices, IPC and frontend errors) in `recordings/<YYYY-MM-DD>.jsonl` beside `state.json`, from a closed event enum that cannot carry prompts, the system prompt, env values, terminal output, file contents or tokens. A `rec` mark shows while on; a bounded writer drops (and counts) rather than blocks; retention by `keep_days` / `max_mb`, oldest whole days first, never today's. Export recording… writes one `.zip` of a time window plus a README (version, OS, settings with agent env values hidden), home paths as `~`. Screenshots are deferred. | Should |
 
 ### 2.10 Help (`FR-HELP`)
 

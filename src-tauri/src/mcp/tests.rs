@@ -416,7 +416,9 @@ fn workspace_lists_projects_live_sessions_and_edges_only() {
     let state = app.state::<AppState>();
     state.write_sessions_live().sessions.insert("gone".into(), live("api", "/w/api", "api-9", SessionState::Exited, None));
     let ws = call(&state, "s1", "workspace", &json!({})).unwrap();
-    assert_eq!(ws.as_object().unwrap().keys().collect::<Vec<_>>(), ["edges", "projects"], "no positions, no viewport");
+    let mut keys = ws.as_object().unwrap().keys().collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(keys, ["edges", "projects"], "no positions, no viewport");
     assert_eq!(
         ws["projects"][0],
         json!({ "id": "api", "label": "api", "path": "/w/api", "sessions": [{ "nodeId": "s1", "name": "api-1", "status": "busy", "lastLine": null }] }),

@@ -23,6 +23,7 @@ import {
   unmarkAcknowledging,
   useLiveStore,
 } from "./live";
+import { recordEvent } from "./recorder";
 import { agentTerminalId, plainTerminalId, sessionTerminalId, terminalInfo } from "./terminals";
 import { useWorkspaceStore } from "./workspace";
 
@@ -30,9 +31,10 @@ import { useWorkspaceStore } from "./workspace";
  * The right-hand panes; `launch` is the new-session sheet (Story 4.2), `worktree` the new-worktree sheet (Story 5.2),
  * `removeWorktree` the remove-worktree confirmation (Story 5.4), `edge` the edge inspector of the
  * selected edge (Story 6.1), `review` the Review pane: a node's working-tree diff (Story 8.1; Story
- * 7.4's review request on top when opened from one), `help` the Help pane (Story 10.1).
+ * 7.4's review request on top when opened from one), `help` the Help pane (Story 10.1),
+ * `exportRecording` the Export recording… sheet (Story 12.4).
  */
-export type Pane = "settings" | "import" | "terminal" | "launch" | "worktree" | "removeWorktree" | "edge" | "review" | "help";
+export type Pane = "settings" | "import" | "terminal" | "launch" | "worktree" | "removeWorktree" | "edge" | "review" | "help" | "exportRecording";
 
 /** The terminal pane's narrowest width, in CSS pixels. */
 export const TERMINAL_MIN_WIDTH = 360;
@@ -316,7 +318,11 @@ export const useUiStore = create<UiState>()((set, get) => ({
   clearSelection: () => set((s) => (s.selection === null ? {} : { selection: null })),
   openContextMenu: (at, menu = "node") => set({ contextMenu: { x: at.x, y: at.y, menu } }),
   closeContextMenu: () => set((s) => (s.contextMenu === null ? {} : { contextMenu: null })),
-  showNotice: (text) => set({ notice: { text } }),
+  showNotice: (text) => {
+    // Story 12.4: every notice is recorded while recording is on.
+    recordEvent({ kind: "notice", text });
+    set({ notice: { text } });
+  },
   clearNotice: () => set((s) => (s.notice === null ? {} : { notice: null })),
   toggleShowAll: (projectId, group = "sessions") =>
     set((s) => {

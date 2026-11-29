@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import type { Banner } from "../ipc";
+import { recordBannerChanges } from "../state/recorder";
 import { selectBanners, useSettingsStore } from "../state/settings";
 import { selectApprovalsBanners, useApprovalsStore } from "../state/approvals";
 import { selectLiveBanners, useLiveStore } from "../state/live";
@@ -28,6 +31,10 @@ export function Banners() {
     mergeBanners(mergeBanners(mergeBanners(mergeBanners(settingsBanners, workspaceBanners), statusBanners), liveBanners), approvalsBanners),
     reviewBanners,
   );
+  // Story 12.4: every banner shown and cleared is recorded (while recording is on), from the
+  // merged list: this is where every source meets.
+  const shown = useRef<readonly Banner[]>([]);
+  useEffect(() => recordBannerChanges(shown, banners), [banners]);
   if (banners.length === 0) return null;
   return (
     <div className="banners" role="status" aria-live="polite">

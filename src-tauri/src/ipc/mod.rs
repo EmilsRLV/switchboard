@@ -1454,6 +1454,99 @@ pub fn memory_activity(state: State<'_, AppState>) {
     state.memlevel.on_activity(std::time::Instant::now());
 }
 
+// ---------------------------------------------------------------------------------------
+// The activity recorder (Story 12.4)
+// ---------------------------------------------------------------------------------------
+
+/// The title of Export recording…'s save dialog.
+pub const EXPORT_TITLE: &str = "Export recording";
+
+/// Start recording / Stop recording: set only `recorder.enabled` in `settings.json` (every other
+/// key, value and the key order kept), then reload the file so the recorder follows at once (the
+/// watcher's reload of the same write changes nothing). Replies with the settings snapshot. A
+/// write that fails is an `Err` and the recorder stays as it was. Async so the fsync runs off the
+/// main thread.
+#[tauri::command]
+pub async fn recorder_set_enabled<R: Runtime>(app: AppHandle<R>, enabled: bool) -> Result<Snapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let path = state.read().path.clone().ok_or_else(|| "settings file location is unknown".to_string())?;
+        settings::store::patch_recorder_enabled(&path, enabled)?;
+        // Only once the file says so: a failed write keeps a self-disabled recorder off.
+        if enabled {
+            state.recorder.clear_failed();
+        }
+        settings::reload(&app);
+        Ok(state.read().snapshot())
+    })
+    .await?
+}
+
+/// Record an event the frontend saw: only `banner_shown`, `banner_cleared`, `notice`,
+/// `ipc_error` and `frontend_error` are taken. Nothing is written while recording is off.
+#[tauri::command]
+pub fn recorder_log<R: Runtime>(app: AppHandle<R>, event: crate::recorder::RecEvent) -> Result<(), String> {
+    if !event.is_frontend() {
+        return Err(format!("recorder_log does not take {}", event.kind()));
+    }
+    crate::recorder::record(&app, event);
+    Ok(())
+}
+
+/// Export recording…: the lines whose `t` falls in `from_ms..=to_ms` and a `README.txt` in one
+/// `.zip`, to the file the save dialog names. Replies with the path written, or `None` when the
+/// dialog was cancelled. Refused with [`crate::recorder::NOTHING_RECORDED`] when there is no
+/// `recordings/` folder. Without a window (both bounds `None`) it only checks that, replying
+/// `None` (the command asks before it opens the pane). Under `cfg(test)` (no dialog plugin) the
+/// dialog is cancelled.
+#[tauri::command]
+pub async fn recorder_export<R: Runtime>(app: AppHandle<R>, from_ms: Option<i64>, to_ms: Option<i64>) -> Result<Option<String>, String> {
+    let dir = crate::recorder::dir_of(&app).filter(|d| d.is_dir()).ok_or_else(|| crate::recorder::NOTHING_RECORDED.to_string())?;
+    let (Some(from_ms), Some(to_ms)) = (from_ms, to_ms) else {
+        return Ok(None);
+    };
+    if from_ms > to_ms {
+        return Err("the window ends before it starts".to_string());
+    }
+    if cfg!(test) {
+        return Ok(None);
+    }
+    use tauri_plugin_dialog::DialogExt;
+    let handle = app.clone();
+    let name = format!("switchboard-recording-{}.zip", crate::recorder::date_of(to_ms));
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = handle.dialog().file().set_title(EXPORT_TITLE).set_file_name(name).add_filter("Zip archive", &["zip"]);
+        if let Some(window) = handle.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.blocking_save_file()
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let out = file.into_path().map_err(|err| err.to_string())?;
+    let settings = app.state::<AppState>().read().settings.clone();
+    blocking(move || {
+        let home = crate::recorder::home_text();
+        crate::recorder::export(&dir, &out, from_ms, to_ms, &settings, home.as_deref(), env!("CARGO_PKG_VERSION"))?;
+        Ok(Some(out.display().to_string()))
+    })
+    .await?
+}
+
+/// Open recordings folder: the `recordings/` folder in the OS file manager. Refused with
+/// [`crate::recorder::NOTHING_RECORDED`] when there is none.
+#[tauri::command]
+pub fn recorder_open_folder<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    let dir = crate::recorder::dir_of(&app).filter(|d| d.is_dir()).ok_or_else(|| crate::recorder::NOTHING_RECORDED.to_string())?;
+    if cfg!(test) {
+        return Ok(());
+    }
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|err| err.to_string())
+}
+
 /// Resize a terminal's PTY (clamped to at least 2 × 1).
 #[tauri::command]
 pub async fn term_resize<R: Runtime>(app: AppHandle<R>, id: String, cols: u16, rows: u16) -> Result<(), String> {
@@ -2055,10 +2148,13 @@ pub fn stop_session<R: Runtime>(app: &AppHandle<R>, session_id: &str) -> Result<
     // A session the map does not know is not known to be idle: interrupted.
     let plan = current.map_or(launch::StopPlan::Interrupt, |s| launch::stop_plan(&s));
     // A child that exited between the check and the stop is the same refusal.
-    state
+    let info = state
         .terms
         .stop(&term_id, launch::stop_writes(plan), launch::STOP_KILL_AFTER)
-        .map_err(|_| NOT_STOPPABLE.to_string())
+        .map_err(|_| NOT_STOPPABLE.to_string())?;
+    let event = crate::recorder::RecEvent::session_end(true, session_id, state.read_sessions_live().sessions.get(session_id), None);
+    state.recorder.record(&event);
+    Ok(info)
 }
 
 /// What Resume and Fork start from: a session with a discovered transcript, its project, and
@@ -2479,7 +2575,7 @@ fn run_launch<R: Runtime>(
             first_output: Box::new(move || {
                 live::update_and_emit(&output_app, |map| map.first_output(&output_id));
             }),
-            exit: Box::new(move |_code| {
+            exit: Box::new(move |code| {
                 // The token dies with the session (a later POST with it is 401) and its settings
                 // file goes, both before the node shows `exited`: once it does, a resume of the
                 // same id can issue its own.
@@ -2491,6 +2587,12 @@ fn run_launch<R: Runtime>(
                 live_edges::session_exited(&exit_app, &exit_id);
                 // Its pending nudge ends; its inbox stays for a later resume (Story 7.3).
                 crate::inbox::session_exited(&exit_app, &exit_id);
+                // Story 12.4: named from the live entry before it shows `exited`.
+                {
+                    let state = exit_app.state::<AppState>();
+                    let event = crate::recorder::RecEvent::session_end(false, &exit_id, state.read_sessions_live().sessions.get(&exit_id), Some(code));
+                    state.recorder.record(&event);
+                }
                 live::update_and_emit(&exit_app, |map| map.process_exited(&exit_id));
                 // Its agent requests still waiting on the operator go (Story 7.2), after it is
                 // marked exited: `approvals::ask` refuses an exited caller under the same lock.
@@ -2522,6 +2624,21 @@ fn run_launch<R: Runtime>(
     live::update_and_emit(app, |_| true);
     // Peer messages that arrived while it was not running nudge it once idle (Story 7.3).
     crate::inbox::session_started(app, &session_id);
+    // Story 12.4: the launch, resume or fork, from its metadata (never the prompt).
+    let worktree = launch.worktree.as_ref().map(|(name, _)| name.as_str()).or(launch.worktree_flag.as_deref());
+    crate::recorder::record(
+        app,
+        crate::recorder::RecEvent::session_start(
+            &launch.kind,
+            &launch.request,
+            &session_id,
+            &launch.project_id,
+            &launch.name,
+            launch.branch.as_deref(),
+            worktree,
+            launch.source_node.as_deref(),
+        ),
+    );
     Ok(LaunchResult {
         session_id,
         term,
